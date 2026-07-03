@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""
+jin10 公告群组投递器
+从 stdin 读取公告文本，调飞书 API 投到消息群组
+凭证从 futures-monitor-notify-simple.py 动态导入（避免重复 hardcode）
+"""
+import sys
+import json
+import re
+import requests
+
+# 从 notify 脚本动态读取凭证（凭证集中化）
+def _load_feishu_creds():
+    notify_path = "/home/gjw/.hermes/scripts/futures-monitor-notify-simple.py"
+    with open(notify_path, encoding="utf-8") as f:
+        content = f.read()
+    app_id = re.search(r'^FEISHU_APP_ID\s*=\s*"([^"]+)"', content, re.M).group(1)
+    app_secret = re.search(r'^FEISHU_APP_SECRET\s*=\s*"([^"]+)"', content, re.M).group(1)
+    chat_id = re.search(r'^FEISHU_RECEIVE_ID\s*=\s*"([^"]+)"', content, re.M).group(1)
+    return app_id, app_secret, chat_id
+
+try:
+    APP_ID, APP_SECRET, CHAT_ID = _load_feishu_creds()
+except Exception as e:
+    print(f"❌ 凭证加载失败: {e}", file=sys.stderr)
+    sys.exit(1)
+
+# stdin 读取
+message = sys.stdin.read().strip()
+if not message:
+    print("⚠️ 无内容，不投递", file=sys.stderr)
+    sys.exit(0)
+
+# 取 token
+try:
+    auth = requests.post(
+        "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+        json={"app_id": APP_ID, "app_secret": APP_SECRET},
+        timeout=10
+    )
+    token = auth.json().get("tenant_access_token")
+    if not token:
+        print(f"❌ 获取 token 失败: {auth.json()}", file=sys.stderr)
+        sys.exit(1)
+except Exception as e:
+    print(f"❌ token 请求异常: {e}", file=sys.stderr)
+    sys.exit(1)
+
+# 发送
+try:
+    r = requests.post(
+        "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        json={
+            "receive_id": CHAT_ID,
+            "msg_type": "text",
+            "content": json.dumps({"text": message})
+        },
+        timeout=30
+    )
+    result = r.json()
+    if result.get("code") == 0:
+        print(f"✅ 已投到群组 {CHAT_ID} (message_id: {result['data']['message_id']})", file=sys.stderr)
+    else:
+        print(f"❌ 群组投递失败: {result.get('msg','')}", file=sys.stderr)
+        sys.exit(1)
+except Exception as e:
+    print(f"❌ 投递异常: {e}", file=sys.stderr)
+    sys.exit(1)

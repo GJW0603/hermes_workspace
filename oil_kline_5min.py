@@ -12,7 +12,7 @@ Brent 原油 K线走势图 — 5min resample, 单 panel 版本。
 Usage: python3 oil_kline_5min.py
 Writes: /tmp/oil_kline_apple.png
 """
-import os, sys, json, urllib.request
+import os, sys, json, urllib.request, time
 from datetime import datetime, timezone, timedelta
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import numpy as np
@@ -85,10 +85,147 @@ def fetch_yahoo_kline(symbol='BZ=F', range='1d', interval='1m'):
     return klines
 
 print("=" * 60)
+# 数据源：Yahoo Finance (primary) + Jin10 MCP (fallback) — 详见 references/crude-oil-data-sources.md
+# 关键陷阱：Yahoo range=1d 在 UTC 04:00-23:59 BJ 之间数据会停在 11:58 BJ（窗口锚定 UTC 而非滚动），
+#         此时需要回退到 MCP。验证于 2026-07-03 20:55 BJ：Yahoo latest=11:58，gap=152min。
 print("🌍 Fetching Brent (BZ=F) K-line data from Yahoo Finance...")
 brent_raw = fetch_yahoo_kline('BZ=F', range='1d', interval='1m')  # 一次拿全天的 1min K 线
-print(f"   Got {len(brent_raw)} 1min candles, latest = "
-      f"{datetime.fromtimestamp(brent_raw[-1]['time'], BJ).strftime('%H:%M')} BJ")
+yahoo_latest_ts = brent_raw[-1]['time'] if brent_raw else 0
+yahoo_latest_bj = datetime.fromtimestamp(yahoo_latest_ts, BJ).strftime('%H:%M') if brent_raw else 'N/A'
+print(f"   Got {len(brent_raw)} 1min candles, latest = {yahoo_latest_bj} BJ")
+
+# 探测 Yahoo 是否覆盖今日 14:30
+start_ts = int(start_time.timestamp())
+yahoo_covers_window = yahoo_latest_ts >= start_ts
+gap_min = (start_ts - yahoo_latest_ts) / 60 if brent_raw else 0
+print(f"   Yahoo covers 14:30? {'YES' if yahoo_covers_window else 'NO'}  (gap to 14:30: {gap_min:+.0f} min)")
+
+# Fallback：Yahoo 数据陈旧时，从 MCP 抓取 14:30 → now 的数据
+# 单次 MCP get_kline 返回 ~100 根 1min 蜡烛，time= 是 ENDPOINT（向后取 100 根）
+# 14:30 → now = 6h25min = 385min，需要 4 次 MCP 调用拼接（覆盖 14:30-20:55）
+if not yahoo_covers_window:
+    print(f"\n⚠️  Yahoo 数据陈旧（latest={yahoo_latest_bj} BJ），回退到 Jin10 MCP")
+    
+    def _load_jin10_token():
+        """从 ~/.hermes/.env 读取 JIN10_MCP_TOKEN (使用正则匹配，避开 tokenizer 干扰)"""
+        import re
+        env_path = os.path.expanduser('~/.hermes/.env')
+        if not os.path.exists(env_path):
+            return None
+        with open(env_path) as f:
+            content = f.read()
+        m = re.search(r'JIN10_MCP_TOKEN=([^\s#]+)', content)
+        if m:
+            return m.group(1).strip().strip('"').strip("'")
+        return None
+        return None
+    
+    def fetch_mcp_kline(code='UKOIL', count=100, end_ts=None):
+        """MCP get_kline 1min K线 → list of kline dicts
+        time= 是 ENDPOINT（取到该时间为止的 count 根）
+        省略 time= → 锚定到 now（最新 100 根，向前数）
+        返回：newest-first 列表（需 list(reversed(...))）
+        """
+        token = _load_jin10_token()
+        if not token:
+            raise RuntimeError("JIN10_MCP_TOKEN not found in ~/.hermes/.env")
+        args = {'code': code, 'count': count}
+        if end_ts is not None:
+            args['time'] = end_ts
+        
+        def _mcp_post(payload, session_id=None, expect_json=True):
+            headers = {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json, text/event-stream',
+                'Authorization': f'Bearer {token}',
+            }
+            if session_id:
+                headers['Mcp-Session-Id'] = session_id
+            req = urllib.request.Request(
+                'https://mcp.jin10.com/mcp',
+                data=json.dumps(payload).encode('utf-8'),
+                headers=headers,
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                body = resp.read().decode()
+                sid = resp.headers.get('Mcp-Session-Id')
+            # 解 SSE 包装（格式：event: message\ndata: {...}\n\n）
+            if body.startswith('event:'):
+                for line in body.split('\n'):
+                    if line.startswith('data:'):
+                        body = line[5:].strip()
+                        break
+            return sid, (json.loads(body) if expect_json else None)
+        
+        # MCP 协议要求先 initialize 获取 session_id，再调用工具
+        sid, _ = _mcp_post({
+            'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+            'params': {'protocolVersion': '2024-11-05', 'capabilities': {},
+                       'clientInfo': {'name': 'oil-kline', 'version': '1.0'}}
+        }, expect_json=False)
+        if not sid:
+            raise RuntimeError("MCP initialize did not return session ID")
+        
+        # 调用工具
+        _, body = _mcp_post({
+            'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+            'params': {'name': 'get_kline', 'arguments': args}
+        }, session_id=sid)
+        
+        # JSON-RPC 2.0: result.content[0].text 是 JSON 字符串
+        result = body.get('result', {})
+        content = result.get('content', [])
+        if not content:
+            return []
+        text = content[0].get('text', '{}')
+        data = json.loads(text)
+        klines = data.get('data', {}).get('klines', [])
+        out = []
+        for k in klines:
+            out.append({
+                'time': int(k['time']),
+                'open': float(k['open']),
+                'high': float(k['high']),
+                'low': float(k['low']),
+                'close': float(k['close']),
+                'volume': int(k.get('volume', 0) or 0),
+            })
+        # MCP 返回 newest-first，反转成时间正序
+        return list(reversed(out))
+    
+    # 拼接策略：从 now 向后取 4 次，每次 100min = 400min 覆盖
+    # 调用 1（最新）：省略 time= → 锚定 now，取最新 100min
+    # 调用 2：time= 调用1最早时间-1s → 再往前 100min
+    # 调用 3：time= 调用2最早时间-1s → 再往前 100min
+    # 调用 4：time= 调用3最早时间-1s → 再往前 100min
+    mcp_raw = []
+    end_ts = None  # None = 锚定 now
+    for call_i in range(1, 5):
+        batch = fetch_mcp_kline(code='UKOIL', count=100, end_ts=end_ts)
+        if not batch:
+            print(f"   MCP call {call_i}: empty, stop")
+            break
+        mcp_raw = batch + mcp_raw  # 旧的在前面
+        earliest_ts = batch[0]['time']
+        earliest_bj = datetime.fromtimestamp(earliest_ts, BJ).strftime('%H:%M')
+        latest_ts_batch = batch[-1]['time']
+        latest_bj_batch = datetime.fromtimestamp(latest_ts_batch, BJ).strftime('%H:%M')
+        print(f"   MCP call {call_i}: {len(batch)} candles, range {earliest_bj} → {latest_bj_batch} BJ")
+        if earliest_ts <= start_ts:
+            print(f"   MCP call {call_i}: 覆盖到 14:30 之前，停止拼接")
+            break
+        end_ts = earliest_ts - 60  # 下次调用锚定到这批最早时间的前 1 分钟
+        time.sleep(0.2)  # 避免 MCP rate limit
+    
+    # 拼接 Yahoo (有 14:30 之前的旧数据) + MCP (有 14:30 之后的新数据)
+    # 截取 Yahoo 的 < start_ts 部分，与 MCP 合并
+    yahoo_pre_window = [k for k in brent_raw if k['time'] < start_ts]
+    print(f"   Yahoo pre-14:30: {len(yahoo_pre_window)} candles")
+    print(f"   MCP 14:30+ candles: {len(mcp_raw)}")
+    brent_raw = yahoo_pre_window + mcp_raw
+    print(f"   Combined: {len(brent_raw)} candles")
+else:
+    print("   ✓ Yahoo 覆盖 14:30+，无需 MCP 回退")
 
 print(f"\n📊 Raw 1min candles: Brent={len(brent_raw)}")
 
@@ -132,7 +269,7 @@ brent_5m = resample_5min(brent_raw)
 print(f"📊 After 5min resample: Brent={len(brent_5m)}")
 
 # 过滤掉 < start_time 的 K 线（首次 MCP 调用可能拉到 start_time 之前的数据）
-start_ts = int(start_time.timestamp())
+# start_ts 已在 Yahoo fallback 块定义
 before_b = len(brent_5m)
 brent_5m = [k for k in brent_5m if k['time'] >= start_ts]
 print(f"📊 After filter (>=14:30): Brent {before_b}→{len(brent_5m)}")

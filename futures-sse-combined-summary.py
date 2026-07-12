@@ -12,9 +12,9 @@ from collections import defaultdict
 from pathlib import Path
 
 # Feishu配置（使用新机器人 cli_a9256ae7ab789bce，投递到新群组）
-FEISHU_APP_ID = "cli_a9256ae7ab789bce"
+FEISHU_APP_ID = "cli_aa93b54fa3b91bde"
 FEISHU_APP_SECRET = os.environ.get("FEISHU_APP_SECRET", "")
-FEISHU_RECEIVE_ID = "oc_6d66301989da6b8f26c30fbf9ff22749"  # 新群组（消息通知通道）
+FEISHU_RECEIVE_ID = "oc_a8bf61fbe0f57d929bcba63adc1af71e"  # 新群组（消息通知通道）
 RECEIVE_ID_TYPE = "chat_id"
 
 FUTURES_STATE_DIR = "/home/gjw/.hermes/scripts/futures-monitor-state"

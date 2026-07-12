@@ -86,10 +86,19 @@ def fetch_yahoo_kline(symbol='BZ=F', range='1d', interval='1m'):
 
 print("=" * 60)
 # 数据源：Yahoo Finance (primary) + Jin10 MCP (fallback) — 详见 references/crude-oil-data-sources.md
-# 关键陷阱：Yahoo range=1d 在 UTC 04:00-23:59 BJ 之间数据会停在 11:58 BJ（窗口锚定 UTC 而非滚动），
+# 关键陷阱1：Yahoo range=1d 在 UTC 04:00-23:59 BJ 之间数据会停在 11:58 BJ（窗口锚定 UTC 而非滚动），
 #         此时需要回退到 MCP。验证于 2026-07-03 20:55 BJ：Yahoo latest=11:58，gap=152min。
+# 关键陷阱2：Yahoo 偶发完全不可达（SSL: UNEXPECTED_EOF_WHILE_READING），2026-07-10 20:55 BJ 实测。
+#         此时也必须回退到 MCP（不能空跑，否则没有数据）。
 print("🌍 Fetching Brent (BZ=F) K-line data from Yahoo Finance...")
-brent_raw = fetch_yahoo_kline('BZ=F', range='1d', interval='1m')  # 一次拿全天的 1min K 线
+yahoo_ok = True
+try:
+    brent_raw = fetch_yahoo_kline('BZ=F', range='1d', interval='1m')  # 一次拿全天的 1min K 线
+except Exception as e:
+    print(f"   ⚠️  Yahoo Finance 不可达: {type(e).__name__}: {str(e)[:80]}")
+    print(f"   → 直接回退到 Jin10 MCP（Yahoo 完全失败时不要求其覆盖 14:30）")
+    brent_raw = []
+    yahoo_ok = False
 yahoo_latest_ts = brent_raw[-1]['time'] if brent_raw else 0
 yahoo_latest_bj = datetime.fromtimestamp(yahoo_latest_ts, BJ).strftime('%H:%M') if brent_raw else 'N/A'
 print(f"   Got {len(brent_raw)} 1min candles, latest = {yahoo_latest_bj} BJ")
@@ -100,11 +109,12 @@ yahoo_covers_window = yahoo_latest_ts >= start_ts
 gap_min = (start_ts - yahoo_latest_ts) / 60 if brent_raw else 0
 print(f"   Yahoo covers 14:30? {'YES' if yahoo_covers_window else 'NO'}  (gap to 14:30: {gap_min:+.0f} min)")
 
-# Fallback：Yahoo 数据陈旧时，从 MCP 抓取 14:30 → now 的数据
+# Fallback：Yahoo 不可达 OR 数据陈旧时，从 MCP 抓取 14:30 → now 的数据
 # 单次 MCP get_kline 返回 ~100 根 1min 蜡烛，time= 是 ENDPOINT（向后取 100 根）
 # 14:30 → now = 6h25min = 385min，需要 4 次 MCP 调用拼接（覆盖 14:30-20:55）
-if not yahoo_covers_window:
-    print(f"\n⚠️  Yahoo 数据陈旧（latest={yahoo_latest_bj} BJ），回退到 Jin10 MCP")
+if not yahoo_ok or not yahoo_covers_window:
+    if not yahoo_ok:
+        print(f"\n⚠️  Yahoo 不可达，回退到 Jin10 MCP")
     
     def _load_jin10_token():
         """从 ~/.hermes/.env 读取 JIN10_MCP_TOKEN (使用正则匹配，避开 tokenizer 干扰)"""

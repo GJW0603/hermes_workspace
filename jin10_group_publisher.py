@@ -5,6 +5,7 @@ jin10 公告群组投递器
 凭证从 futures-monitor-notify-simple.py 动态导入（避免重复 hardcode）
 """
 import sys
+import os
 import json
 import re
 import requests
@@ -15,7 +16,16 @@ def _load_feishu_creds():
     with open(notify_path, encoding="utf-8") as f:
         content = f.read()
     app_id = re.search(r'^FEISHU_APP_ID\s*=\s*"([^"]+)"', content, re.M).group(1)
-    app_secret = re.search(r'^FEISHU_APP_SECRET\s*=\s*"([^"]+)"', content, re.M).group(1)
+    # 兼容两种写法：字面量 "xxx" 或 os.environ.get("FEISHU_APP_SECRET", "fallback")
+    m = re.search(r'^FEISHU_APP_SECRET\s*=\s*"([^"]+)"', content, re.M)
+    if m:
+        app_secret = m.group(1)
+    else:
+        m2 = re.search(r'^FEISHU_APP_SECRET\s*=\s*os\.environ\.get\(\s*["\']FEISHU_APP_SECRET["\']', content, re.M)
+        if m2:
+            app_secret = os.environ.get("FEISHU_APP_SECRET", "")
+        else:
+            raise RuntimeError("无法从 notify 脚本解析 FEISHU_APP_SECRET")
     chat_id = re.search(r'^FEISHU_RECEIVE_ID\s*=\s*"([^"]+)"', content, re.M).group(1)
     return app_id, app_secret, chat_id
 

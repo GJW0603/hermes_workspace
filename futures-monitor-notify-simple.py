@@ -13,7 +13,7 @@ from collections import defaultdict
 
 # Feishu配置（使用新机器人，投递到新群组）
 FEISHU_APP_ID = "cli_a9256ae7ab789bce"
-FEISHU_APP_SECRET = os.environ.get("FEISHU_APP_SECRET", "")
+FEISHU_GROUP_APP_SECRET = os.environ.get("FEISHU_GROUP_APP_SECRET", "")
 FEISHU_RECEIVE_ID = "oc_6d66301989da6b8f26c30fbf9ff22749"  # 新群组
 RECEIVE_ID_TYPE = "chat_id"
 
@@ -39,7 +39,7 @@ EXCLUDE_KEYWORDS = ['交易综述', '期权交易综述', '培训', '活动通�
 
 def get_feishu_token():
     url = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
-    data = {"app_id": FEISHU_APP_ID, "app_secret": FEISHU_APP_SECRET}
+    data = {"app_id": FEISHU_APP_ID, "app_secret": FEISHU_GROUP_APP_SECRET}
     try:
         resp = requests.post(url, json=data, timeout=10)
         result = resp.json()

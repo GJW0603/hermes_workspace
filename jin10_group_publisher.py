@@ -10,11 +10,32 @@ import json
 import re
 import requests
 
-# 从 notify 脚本动态读取凭证（凭证集中化）
+# 从专用环境变量（或 ~/.hermes/.env）读取群组机器人凭证；
+# 兼容旧版 notify 脚本中的配置，避免与 Hermes 私聊机器人凭证混用。
+def _dotenv_value(name):
+    env_path = os.path.expanduser("~/.hermes/.env")
+    try:
+        with open(env_path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(rf'^\s*(?:export\s+)?{re.escape(name)}\s*=\s*(.*)\s*$', line)
+                if m:
+                    return m.group(1).strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
 def _load_feishu_creds():
     notify_path = "/home/gjw/.hermes/scripts/futures-monitor-notify-simple.py"
     with open(notify_path, encoding="utf-8") as f:
         content = f.read()
+
+    group_app_id = os.environ.get("FEISHU_GROUP_APP_ID") or _dotenv_value("FEISHU_GROUP_APP_ID")
+    group_app_secret = os.environ.get("FEISHU_GROUP_APP_SECRET") or _dotenv_value("FEISHU_GROUP_APP_SECRET")
+    group_chat_id = os.environ.get("FEISHU_GROUP_CHAT_ID") or _dotenv_value("FEISHU_GROUP_CHAT_ID")
+    if group_app_id and group_app_secret and group_chat_id:
+        return group_app_id, group_app_secret, group_chat_id
+
     app_id = re.search(r'^FEISHU_APP_ID\s*=\s*"([^"]+)"', content, re.M).group(1)
     # 兼容两种写法：字面量 "xxx" 或 os.environ.get("FEISHU_APP_SECRET", "fallback")
     m = re.search(r'^FEISHU_APP_SECRET\s*=\s*"([^"]+)"', content, re.M)

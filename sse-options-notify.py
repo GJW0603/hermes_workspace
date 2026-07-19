@@ -17,7 +17,7 @@ LOG_FILE = WORKSPACE / "sse-options-notify.log"
 
 # 飞书配置（与期货监控共用）
 FEISHU_APP_ID = "cli_a9256ae7ab789bce"
-FEISHU_APP_SECRET = os.environ.get("FEISHU_APP_SECRET", "")
+FEISHU_APP_SECRET = os.environ.get("FEISHU_GROUP_APP_SECRET", "")
 FEISHU_RECEIVE_ID = "oc_6d66301989da6b8f26c30fbf9ff22749"  # 新群组（消息通知通道）
 RECEIVE_ID_TYPE = "chat_id"
 
